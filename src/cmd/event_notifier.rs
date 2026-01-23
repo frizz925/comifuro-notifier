@@ -1,4 +1,10 @@
-use std::{collections::HashSet, env, thread::sleep, time::Duration};
+use std::{
+    collections::HashSet,
+    env,
+    sync::mpsc::{Receiver, TryRecvError},
+    thread::sleep,
+    time::Duration,
+};
 
 use reqwest::IntoUrl;
 use tracing::{info, warn};
@@ -13,11 +19,12 @@ use crate::{
 const TEMPLATE_MENTION_ROLE: &str = "<@&ROLE_ID>";
 
 const MESSAGE_ROLE_REACTION: &str = r#"
-Hi, I'm BOT_NAME and I'm here to help you getting notified when EVENT_NAME circle registration page is available.
+Hi, I'm **BOT_NAME** and I'm here to help you getting notified when **EVENT_NAME** circle registration page is available.
 
 React to this message if you want to be assigned to the TEMPLATE_MENTION_ROLE role which will be notified when the registration page is up.
 "#;
-const MESSAGE_PAGE_NOTIFICATION: &str = "EVENT_NAME circle registration page is now accessible!";
+const MESSAGE_PAGE_NOTIFICATION: &str =
+    "**EVENT_NAME** circle registration page is now accessible!";
 
 struct Notifier {
     cfg: Config,
@@ -131,7 +138,7 @@ impl Notifier {
     }
 }
 
-pub fn run(cfg: Config, messages: Messages) -> Result<()> {
+pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
     let client = Client::new(cfg.clone())?;
     let mut notifier = Notifier::new(cfg, messages, client);
     notifier.maybe_notify_role()?;
@@ -149,14 +156,28 @@ pub fn run(cfg: Config, messages: Messages) -> Result<()> {
     };
 
     loop {
+        let terminated = match rx.try_recv() {
+            Ok(_) => true,
+            Err(TryRecvError::Disconnected) => true,
+            Err(TryRecvError::Empty) => false,
+        };
+        if terminated {
+            info!("Received termination signal");
+            break;
+        }
+
         info!(
             message = "Checking if page is up",
             sample_count = sample_count,
             sample_interval_ms = sample_duration.as_millis()
         );
-        if check_page(&page_url, sample_count, sample_duration)? {
+        let page_available = check_page(&page_url, sample_count, sample_duration)?;
+        if page_available {
+            info!("Page is up!");
+            notifier.dispatch_notification(page_url)?;
             break;
         }
+
         info!(
             message = "Page is still inaccessible. Sleeping...",
             sleep_ms = sleep_duration.as_millis()
@@ -164,9 +185,7 @@ pub fn run(cfg: Config, messages: Messages) -> Result<()> {
         sleep(sleep_duration);
         notifier.maybe_update_role()?;
     }
-    info!("Page is up!");
-
-    notifier.dispatch_notification(page_url)
+    Ok(())
 }
 
 fn check_page<T: IntoUrl + Copy>(url: T, count: usize, duration: Duration) -> Result<bool> {

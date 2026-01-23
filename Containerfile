@@ -12,5 +12,5 @@ RUN --mount=type=cache,dst=/usr/local/cargo/registry \
 
 FROM alpine:edge
 WORKDIR /app
-COPY --from=builder /usr/local/cargo/bin/comifuro-notifier /usr/local/bin/comifuro-notifier
-ENTRYPOINT /usr/local/bin/comifuro-notifier
+COPY --from=builder /usr/local/cargo/bin/comifuro-notifier /app/comifuro-notifier
+ENTRYPOINT /app/comifuro-notifier

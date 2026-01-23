@@ -1,6 +1,7 @@
 use std::{
     error::Error,
     fmt::Display,
+    sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, SystemTime},
 };
 
@@ -256,7 +257,7 @@ where
     }
 }
 
-pub fn run(cfg: Config, messages: Messages) -> Result<()> {
+pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .unwrap();
@@ -276,6 +277,16 @@ pub fn run(cfg: Config, messages: Messages) -> Result<()> {
     }
 
     loop {
+        let terminated = match rx.try_recv() {
+            Ok(_) => true,
+            Err(TryRecvError::Disconnected) => true,
+            Err(TryRecvError::Empty) => false,
+        };
+        if terminated {
+            info!("Termination signal received");
+            break;
+        }
+
         match client.run_once() {
             Ok(_) => (),
             Err(ClientError::WebSocket(e)) => {
@@ -285,4 +296,5 @@ pub fn run(cfg: Config, messages: Messages) -> Result<()> {
             Err(e) => error!("Error: {e}"),
         }
     }
+    Ok(())
 }
