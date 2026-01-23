@@ -109,12 +109,12 @@ impl Notifier {
             }
         }
 
-        // Add users to role
+        // Add users to the role
         for user_id in reaction_users.difference(&role_users) {
             self.client.add_member_to_role(user_id)?;
         }
 
-        // Remove users from role
+        // Remove users from the role
         for user_id in role_users.difference(&reaction_users) {
             self.client.remove_member_from_role(user_id)?;
         }
@@ -183,7 +183,6 @@ pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
             sleep_ms = sleep_duration.as_millis()
         );
         sleep(sleep_duration);
-        notifier.maybe_update_role()?;
     }
     Ok(())
 }

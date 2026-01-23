@@ -189,13 +189,13 @@ impl Client {
                 10 => self.setup_heartbeat(event.d),
                 _ => Ok(()),
             },
-            Err(error) => match error {
-                ClientError::WebSocket(wse) => match wse {
+            Err(err) => match err {
+                ClientError::WebSocket(e) => match e {
                     // TODO: Be more specific about the IO error kind for timeouts
                     tungstenite::Error::Io(_) => Ok(()),
-                    _ => Err(ClientError::WebSocket(wse)),
+                    _ => Err(ClientError::WebSocket(e)),
                 },
-                _ => Err(error),
+                _ => Err(err),
             },
         }
     }
@@ -206,7 +206,7 @@ impl Client {
         let heartbeat_interval = Duration::from_millis(event_data.heartbeat_interval);
         self.heartbeat_interval = heartbeat_interval;
         debug!(
-            "Configured heartbeat interval is {}s",
+            "Configured heartbeat interval is {:.2}s",
             heartbeat_interval.as_secs_f64()
         );
 
@@ -214,7 +214,7 @@ impl Client {
             Duration::from_secs_f64(heartbeat_interval.as_secs_f64() * fastrand::f64());
         self.heartbeat_deadline = SystemTime::now() + heartbeat_jittered;
         debug!(
-            "Jittered heartbeat interval is {}s",
+            "Jittered heartbeat interval is {:.2}s",
             heartbeat_jittered.as_secs_f64()
         );
 
@@ -359,13 +359,23 @@ pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
                 running = false;
                 break;
             }
-            match client.run_once() {
-                Ok(_) => (),
-                Err(ClientError::WebSocket(e)) => {
-                    error!("WebSocket error: {e}");
-                    return Err(Box::new(e));
+
+            let closed = match client.run_once() {
+                Ok(_) => false,
+                Err(ClientError::WebSocket(err)) => match err {
+                    tungstenite::Error::ConnectionClosed => true,
+                    tungstenite::Error::AlreadyClosed => true,
+                    _ => false,
+                },
+                Err(ClientError::Reconnect) => true,
+                Err(e) => {
+                    error!("Error: {e}");
+                    false
                 }
-                Err(e) => error!("Error: {e}"),
+            };
+            if closed {
+                info!("Connection closed");
+                break;
             }
         }
         last_client = Some(client);
