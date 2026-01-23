@@ -67,6 +67,7 @@ struct CreateMessage {
     content: String,
 }
 
+#[derive(Clone)]
 pub struct Client {
     cfg: Config,
     http: reqwest::blocking::Client,
