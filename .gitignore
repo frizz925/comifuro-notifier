@@ -2,4 +2,4 @@
 .env
 .env.*
 !.env.example
-channels.txt
+messages.txt
