@@ -3,11 +3,11 @@ use std::{
     env,
     sync::mpsc::{Receiver, TryRecvError},
     thread::sleep,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use reqwest::IntoUrl;
-use tracing::{info, warn};
+use tracing::{debug, info, span, warn, Level};
 
 use crate::{
     client::Client,
@@ -16,8 +16,9 @@ use crate::{
     Result,
 };
 
-const TEMPLATE_MENTION_ROLE: &str = "<@&ROLE_ID>";
+const LOOP_INTERVAL_MS: u64 = 5000;
 
+const TEMPLATE_MENTION_ROLE: &str = "<@&ROLE_ID>";
 const MESSAGE_ROLE_REACTION: &str = r#"
 Hi, I'm **BOT_NAME** and I'm here to help you getting notified when **EVENT_NAME** circle registration page is available.
 
@@ -145,16 +146,19 @@ pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
     notifier.maybe_update_role()?;
 
     let page_url = env::var("PAGE_URL")?;
-    let sleep_duration = {
+    let check_interval = {
         let interval = env::var("CHECK_INTERVAL_MS")?;
         Duration::from_millis(interval.parse()?)
     };
     let sample_count: usize = env::var("SAMPLE_COUNT")?.parse()?;
-    let sample_duration = {
+    let sample_interval = {
         let interval = env::var("SAMPLE_INTERVAL_MS")?;
         Duration::from_millis(interval.parse()?)
     };
 
+    let _span = span!(Level::INFO, "loop_span", url = page_url).entered();
+    let loop_interval = Duration::from_millis(LOOP_INTERVAL_MS);
+    let mut check_deadline = SystemTime::now();
     loop {
         let terminated = match rx.try_recv() {
             Ok(_) => true,
@@ -165,29 +169,34 @@ pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
             info!("Received termination signal");
             break;
         }
-
-        info!(
-            message = "Checking if page is up",
-            sample_count = sample_count,
-            sample_interval_ms = sample_duration.as_millis()
-        );
-        let page_available = check_page(&page_url, sample_count, sample_duration)?;
-        if page_available {
-            info!("Page is up!");
-            notifier.dispatch_notification(page_url)?;
-            break;
+        if SystemTime::now() > check_deadline {
+            debug!(
+                message = "Checking if page is up...",
+                sample_count = sample_count,
+                sample_interval_ms = sample_interval.as_millis()
+            );
+            let page_available = check_page(&page_url, sample_count, sample_interval)?;
+            if page_available {
+                info!(message = "Page is up!");
+                notifier.dispatch_notification(page_url)?;
+                break;
+            }
+            debug!(
+                message = "Page is still inaccessible.",
+                check_interval_ms = check_interval.as_millis()
+            );
+            check_deadline = SystemTime::now() + check_interval;
         }
-
-        info!(
-            message = "Page is still inaccessible. Sleeping...",
-            sleep_ms = sleep_duration.as_millis()
-        );
-        sleep(sleep_duration);
+        sleep(loop_interval);
     }
     Ok(())
 }
 
-fn check_page<T: IntoUrl + Copy>(url: T, count: usize, duration: Duration) -> Result<bool> {
+fn check_page<T: IntoUrl + ToString + Copy>(
+    url: T,
+    count: usize,
+    duration: Duration,
+) -> Result<bool> {
     let mut success = 0;
     for n in 0..count {
         let response = reqwest::blocking::get(url)?;
@@ -199,7 +208,7 @@ fn check_page<T: IntoUrl + Copy>(url: T, count: usize, duration: Duration) -> Re
         }
     }
     let success_rate = (success as f32) / (count as f32);
-    info!(
+    debug!(
         message = "Page sampling result",
         success_count = success,
         success_rate = success_rate

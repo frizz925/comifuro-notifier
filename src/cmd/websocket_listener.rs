@@ -7,12 +7,12 @@ use std::{
 };
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, span, Level};
 use tungstenite::{stream::MaybeTlsStream, WebSocket};
 
 use crate::{client::Client as ApiClient, config::Config, messages::Messages, Result};
 
-const READ_INTERVAL: u64 = 5000;
+const READ_INTERVAL_MS: u64 = 5000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 45000;
 
 const IDENTIFY_OS: &str = std::env::consts::OS;
@@ -130,7 +130,7 @@ impl Client {
         let (websocket, _) = tungstenite::connect(gateway_url)?;
 
         // Set read timeout
-        let read_interval = Some(Duration::from_millis(READ_INTERVAL));
+        let read_interval = Some(Duration::from_millis(READ_INTERVAL_MS));
         match websocket.get_ref() {
             MaybeTlsStream::Plain(s) => s.set_read_timeout(read_interval)?,
             MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(read_interval)?,
@@ -222,6 +222,19 @@ impl Client {
     }
 
     fn handle_event(&mut self, name: String, value: serde_json::Value) -> Result {
+        let create_span = |event: &MessageReactionEventData| {
+            span!(
+                Level::DEBUG,
+                "event_span",
+                event = name,
+                guild_id = event.guild_id,
+                channel_id = event.channel_id,
+                message_id = event.message_id,
+                user_id = event.user_id,
+                role_id = self.cfg.role_id
+            )
+            .entered()
+        };
         debug!(message = "Received event", event = name);
         match name.as_str() {
             "READY" => {
@@ -232,22 +245,24 @@ impl Client {
             }
             "MESSAGE_REACTION_ADD" => {
                 let data: MessageReactionEventData = serde_json::from_value(value)?;
+                let _span = create_span(&data);
                 if !self.check_message(&data) {
                     return Ok(());
                 }
                 let user_id = &data.user_id;
                 self.api_client.add_member_to_role(user_id)?;
-                info!(message = "Added user to role", user_id = user_id);
+                info!("Added user to role");
                 Ok(())
             }
             "MESSAGE_REACTION_REMOVE" => {
                 let data: MessageReactionEventData = serde_json::from_value(value)?;
+                let _span = create_span(&data);
                 if !self.check_message(&data) {
                     return Ok(());
                 }
                 let user_id = &data.user_id;
                 self.api_client.remove_member_from_role(user_id)?;
-                info!(message = "Removed user from role", user_id = user_id);
+                info!("Removed user from role");
                 Ok(())
             }
             _ => Ok(()),
@@ -349,6 +364,8 @@ pub fn run(cfg: Config, messages: Messages, rx: Receiver<()>) -> Result<()> {
         info!("Discord gateway WebSocket connection established");
 
         loop {
+            let _span = span!(Level::DEBUG, "loop_span", session_id = client.session_id).entered();
+
             let terminated = match rx.try_recv() {
                 Ok(_) => true,
                 Err(TryRecvError::Disconnected) => true,
